@@ -297,21 +297,35 @@ tests/            53 unittest cases (unit + end-to-end)
 
 ## 7. How I Used AI
 
+**Tools.** Claude (claude.ai) to think through the AutoSmart case and shape the Part 1 proposal.
+Claude Code (desktop app) to write the mock CRM, middleware, tests and demo script. I ran
+everything myself, tested it with my own curl requests, and asked for changes when something
+didn't make sense.
 
-**Tools:** Claude (claude.ai) to discuss the case and the proposal (Part 1). Claude Code (desktop app) to write
-the mock CRM, middleware, tests and demo script, run them, and check the leads view in a browser.
+**How I worked.** I gave short, goal-level instructions, reviewed what came back (running the tests,
+the demo and the leads view), and then pushed on the parts I cared about as a TAM: what happens
+to a lead that can't be processed, and how an admin would recover it.
 
-**Useful prompts:**
-1. "Build a mock CRM + leads view that follows Appendix B exactly, including the slow/503/429 behaviour, and make it
-   so duplicates and wrong phone numbers are visible at a glance."
-2. "Build the middleware: map the New Session webhook, normalize phones to E.164 per Appendix C, never create a lead twice
-   for the same webhook, and stay up when the CRM is slow, failing or down."
-3. *(add your own)*
+**Prompts that were most useful** (originally in Bahasa Indonesia):
+1. *"Help me build a mock CRM with a leads view, connected to my GitHub"*, together with the test PDF.
+   This produced the Appendix B mock, including the slow/503/429 behaviour.
+2. *"How do I check the status of the needs-review leads?"* The answer showed that a lead with
+   a bad phone could be seen but never recovered, which led to my next prompt:
+3. *"OK, add a fix-phone endpoint."* An admin corrects the number, it is validated by the same normalizer,
+   and the lead is sent, with no way to send it twice.
 
-**What the AI got wrong, and how it was caught:**
-- The leads view counted **duplicate groups twice**: the same pair of leads was flagged once by room id and once
-  by phone, so the card said "3 groups" when there were 2. Caught by looking at the rendered page next to the seed data;
-  fixed by counting unique sets of lead ids.
-- It used **port 5000** for the middleware, which macOS uses for AirPlay Receiver, so the demo would have failed on a Mac.
-  Caught when the demo script checked which ports were in use; moved to 5050.
-- *(add anything you noticed yourself, e.g. a decision you disagreed with and changed)*
+**What the AI got wrong, and how I noticed.**
+- **Its demo script silently used my old servers.** When I already had the CRM and middleware running
+  on 4000/5050, the demo did not fail. It talked to my older servers instead of its own. I noticed because
+  the results made no sense (fix-phone returned 404, and the first webhook came back as "duplicate").
+  The demo now refuses to start when the ports are busy.
+- **Its test data contradicted itself.** After I seeded the CRM, the leads view flagged two different
+  customers as duplicates. The seed script and the sample webhooks used the same Qiscus room id. The
+  detection logic was right; the test data was wrong.
+- **A confident but wrong diagnosis.** When one of my curl calls failed, it blamed a "full-width @"
+  character. Running the same command from the right folder worked, so the real cause was the working
+  directory. I learned to check AI explanations against an actual run.
+
+**What I verified myself:** the 53 tests and the demo pass on my machine, every Appendix C phone case,
+and the 3.3 decisions (30-day returning-customer window, needs_review, 202 to Qiscus), which I can explain
+and would confirm with AutoSmart.
