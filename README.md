@@ -274,7 +274,7 @@ middleware/
   worker.py       background delivery, backoff, Retry-After, dead-letter
   crm_client.py   classifies every CRM outcome (created/retry/fatal/uncertain)
 crm/              mock CRM: server, validation, storage, leads view
-samples/          8 webhooks: WA text, WA image+caption, FB, IG, bad phone, ID number, returning customers
+samples/          9 webhooks: WA text, WA image+caption, FB, IG, other (Telegram), bad phone, ID number, returning customers
 scripts/demo.sh   curl demo of R1-R4 + B1 (R5)
 scripts/seed_crm.py  "today's" messy CRM data for the leads view
 tests/            53 unittest cases (unit + end-to-end)
