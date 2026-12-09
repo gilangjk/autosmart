@@ -1,0 +1,46 @@
+{
+  "webhook_type": "NEW_SESSION_WEBHOOK",
+  "is_new_session": true,
+  "payload": {
+    "from": {
+      "id": 90009999,
+      "id_str": "fb-2384729384723",
+      "name": "Ravi Kumar",
+      "email": "fb-2384729384723",
+      "avatar_url": "https://example.com/avatar/default.png"
+    },
+    "message": {
+      "id": 550001003,
+      "id_str": "550001003",
+      "type": "text",
+      "text": "Do you have financing for first-time buyers?",
+      "payload": {},
+      "timestamp": "2026-10-01T05:00:00Z"
+    },
+    "room": {
+      "id": 70004323,
+      "id_str": "70004323",
+      "name": "Ravi Kumar",
+      "type": "group",
+      "options": "{\"channel\":\"fb\",\"source\":\"fb\"}",
+      "participants": [
+        {
+          "email": "fb-2384729384723"
+        },
+        {
+          "email": "autosmart_admin@example.com"
+        }
+      ]
+    }
+  },
+  "room_log": {
+    "room_id": "70004323",
+    "channel_id": 101,
+    "source": "fb",
+    "name": "Ravi Kumar",
+    "user_id": "fb-2384729384723",
+    "resolved": false,
+    "is_waiting": true,
+    "created_at": "2026-10-01T05:00:00Z"
+  }
+}

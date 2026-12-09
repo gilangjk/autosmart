@@ -1,0 +1,46 @@
+{
+  "webhook_type": "NEW_SESSION_WEBHOOK",
+  "is_new_session": true,
+  "payload": {
+    "from": {
+      "id": 90009999,
+      "id_str": "90004326",
+      "name": "Budi Santoso",
+      "email": "6281200000007",
+      "avatar_url": "https://example.com/avatar/default.png"
+    },
+    "message": {
+      "id": 550001006,
+      "id_str": "550001006",
+      "type": "text",
+      "text": "Halo, mau tanya harga MPV",
+      "payload": {},
+      "timestamp": "2026-10-02T03:00:00Z"
+    },
+    "room": {
+      "id": 70004326,
+      "id_str": "70004326",
+      "name": "Budi Santoso",
+      "type": "group",
+      "options": "{\"channel\":\"wa\",\"source\":\"wa\"}",
+      "participants": [
+        {
+          "email": "6281200000007"
+        },
+        {
+          "email": "autosmart_admin@example.com"
+        }
+      ]
+    }
+  },
+  "room_log": {
+    "room_id": "70004326",
+    "channel_id": 101,
+    "source": "wa",
+    "name": "Budi Santoso",
+    "user_id": "6281200000007",
+    "resolved": false,
+    "is_waiting": true,
+    "created_at": "2026-10-02T03:00:00Z"
+  }
+}

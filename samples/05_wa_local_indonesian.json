@@ -1,0 +1,46 @@
+{
+  "webhook_type": "NEW_SESSION_WEBHOOK",
+  "is_new_session": true,
+  "payload": {
+    "from": {
+      "id": 90009999,
+      "id_str": "0812 0000 0009",
+      "name": "Dewi Lestari",
+      "email": "0812 0000 0009",
+      "avatar_url": "https://example.com/avatar/default.png"
+    },
+    "message": {
+      "id": 550001005,
+      "id_str": "550001005",
+      "type": "text",
+      "text": "Is there a promo this month?",
+      "payload": {},
+      "timestamp": "2026-10-02T02:20:00Z"
+    },
+    "room": {
+      "id": 70004325,
+      "id_str": "70004325",
+      "name": "Dewi Lestari",
+      "type": "group",
+      "options": "{\"channel\":\"wa\",\"source\":\"wa\"}",
+      "participants": [
+        {
+          "email": "0812 0000 0009"
+        },
+        {
+          "email": "autosmart_admin@example.com"
+        }
+      ]
+    }
+  },
+  "room_log": {
+    "room_id": "70004325",
+    "channel_id": 101,
+    "source": "wa",
+    "name": "Dewi Lestari",
+    "user_id": "0812 0000 0009",
+    "resolved": false,
+    "is_waiting": true,
+    "created_at": "2026-10-02T02:20:00Z"
+  }
+}

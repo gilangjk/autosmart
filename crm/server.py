@@ -15,6 +15,7 @@ Endpoints
   POST   /api/leads   create a lead            (Bearer auth)
   GET    /api/leads   list leads as JSON       (Bearer auth)
   DELETE /api/leads   wipe all leads (testing) (Bearer auth)
+  POST   /_mock/scenarios  script the next responses, e.g. {"next":["error","error"]}
   GET    /leads       HTML leads view for reviewers
   GET    /healthz     liveness check
 
@@ -73,6 +74,8 @@ class CRMState:
         # Recent API calls, shown on the leads view so reviewers can see 503/429/slow.
         self.calls = deque(maxlen=50)
         self._calls_lock = threading.Lock()
+        # Scripted scenarios for tests/demos: consumed one per POST /api/leads.
+        self.scenario_queue = deque()
 
     def record_call(self, entry):
         with self._calls_lock:
@@ -84,16 +87,19 @@ class CRMState:
 
     def pick_scenario(self, forced):
         if forced:
-            return forced
+            return forced, "forced"
+        with self._calls_lock:
+            if self.scenario_queue:
+                return self.scenario_queue.popleft(), "queued"
         r = random.random()
         c = self.config
         if r < c.p_error:
-            return "error"
+            return "error", "random"
         if r < c.p_error + c.p_rate_limit:
-            return "rate_limit"
+            return "rate_limit", "random"
         if r < c.p_error + c.p_rate_limit + c.p_slow:
-            return "slow"
-        return "normal"
+            return "slow", "random"
+        return "normal", "random"
 
 
 def make_handler(state):
@@ -156,10 +162,27 @@ def make_handler(state):
             state.store.reset()
             with state._calls_lock:
                 state.calls.clear()
+                state.scenario_queue.clear()
             log.info("all leads deleted")
             return self._send_json(200, {"deleted": True})
 
         def do_POST(self):
+            if urlparse(self.path).path == "/_mock/scenarios":
+                if not self._authorized():
+                    return self._send_json(401, {"error": "unauthorized"})
+                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    nxt = json.loads(self.rfile.read(length).decode("utf-8") or "{}").get("next", [])
+                except (ValueError, AttributeError):
+                    nxt = None
+                if not isinstance(nxt, list) or any(x not in SCENARIOS for x in nxt):
+                    return self._send_json(400, {"error": "validation_error", "details": [
+                        {"field": "next", "message": "list of: " + ", ".join(SCENARIOS)}]})
+                with state._calls_lock:
+                    state.scenario_queue.clear()
+                    state.scenario_queue.extend(nxt)
+                log.info("scenario queue set: %s", nxt)
+                return self._send_json(200, {"queued": nxt})
             if urlparse(self.path).path != "/api/leads":
                 return self._send_json(404, {"error": "not_found"})
 
@@ -188,8 +211,8 @@ def make_handler(state):
             if forced and forced not in SCENARIOS:
                 return finish(400, {"error": "validation_error", "details": [
                     {"field": "X-Mock-Scenario", "message": "must be one of: " + ", ".join(SCENARIOS)}]})
-            scenario = state.pick_scenario(forced)
-            call["scenario"] = scenario + ("" if forced else " (random)")
+            scenario, how = state.pick_scenario(forced)
+            call["scenario"] = scenario + ("" if how == "forced" else " (%s)" % how)
 
             # Failures that happen before the CRM does any work: no lead is created.
             if scenario == "rate_limit":
