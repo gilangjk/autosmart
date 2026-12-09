@@ -278,8 +278,6 @@ tests/            50 unittest cases (unit + end-to-end)
 
 ## 7. How I Used AI
 
-> ✏️ **Draft: rewrite this in your own words before submitting.** The examples below are real things that happened
-> while building this with Claude Code, but the section must reflect *your* experience and what *you* checked.
 
 **Tools:** Claude (claude.ai) to discuss the case and the proposal (Part 1). Claude Code (desktop app) to write
 the mock CRM, middleware, tests and demo script, run them, and check the leads view in a browser.
