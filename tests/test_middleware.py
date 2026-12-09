@@ -238,6 +238,56 @@ class E2E(unittest.TestCase):
         self.wait_idle()
         self.assertEqual(self.crm_leads(), [])
 
+    # ---- admin: fix a needs_review phone ----
+    def fix(self, body):
+        return http("POST", self.mw_url + "/admin/fix-phone", json.dumps(body).encode(),
+                    {"Content-Type": "application/json"})
+
+    def test_fix_phone_then_lead_is_created(self):
+        _, resp, _ = self.send("05_wa_local_indonesian.json")
+        key = "qiscus:70004325:550001005"
+        self.assertEqual(resp["status"], "needs_review")
+
+        # the correction is validated by the same normalizer
+        status, body = self.fix({"key": key, "phone": "12345"})
+        self.assertEqual((status, body["error"]), (400, "invalid_phone"))
+        self.assertEqual(self.event(key)["status"], "needs_review")
+
+        status, body = self.fix({"key": key, "phone": "+62 812-0000-0009"})
+        self.assertEqual(status, 202)
+        self.assertEqual(body["phone"], "+6281200000009")
+        self.wait_idle()
+        ev = self.event(key)
+        self.assertEqual(ev["status"], "created")
+        self.assertTrue(ev["info"]["phone_fixed_by_admin"])
+        leads = self.crm_leads()
+        self.assertEqual([l["phone"] for l in leads], ["+6281200000009"])
+        self.assertEqual(ev["lead_id"], leads[0]["id"])
+
+        # fixing twice is refused, and Qiscus redelivering the original webhook is still a duplicate
+        self.assertEqual(self.fix({"key": key, "phone": "+6281200000009"})[0], 409)
+        self.assertEqual(self.send("05_wa_local_indonesian.json")[1]["status"], "duplicate")
+        self.wait_idle()
+        self.assertEqual(len(self.crm_leads()), 1)
+
+    def test_fix_phone_errors(self):
+        self.assertEqual(self.fix({"key": "qiscus:nope:1", "phone": "+60123456781"})[0], 404)
+        self.assertEqual(self.fix({"phone": "+60123456781"})[0], 400)
+        self.assertEqual(http("POST", self.mw_url + "/admin/fix-phone", b"{bad")[0], 400)
+        _, resp, _ = self.send("01_wa_text.json")
+        self.wait_idle()
+        self.assertEqual(self.fix({"key": resp["key"], "phone": "+60123456781"})[0], 409)  # already created
+
+    def test_fix_phone_to_existing_customer_does_not_duplicate(self):
+        self.send("01_wa_text.json")  # Aisyah, +60123456781, 1 Oct
+        self.wait_idle()
+        self.send("05_wa_local_indonesian.json")  # 2 Oct, bad phone
+        status, body = self.fix({"key": "qiscus:70004325:550001005", "phone": "60123456781"})
+        self.assertEqual((status, body["status"]), (200, "skipped_returning_customer"))
+        self.assertEqual(body["lead_id"], self.crm_leads()[0]["id"])
+        self.wait_idle()
+        self.assertEqual(len(self.crm_leads()), 1)
+
     def test_returning_customer_window(self):
         self.send("01_wa_text.json")
         self.wait_idle()

@@ -4,12 +4,26 @@
 #
 #   ./scripts/demo.sh            # run, then stop both services
 #   KEEP=1 ./scripts/demo.sh     # leave both running so you can browse /leads
+#   DEMO_CRM_PORT=4100 DEMO_MW_PORT=5150 ./scripts/demo.sh   # if 4000/5050 are busy
 set -u
 cd "$(dirname "$0")/.."
 
-CRM=http://127.0.0.1:4000
-MW=http://127.0.0.1:5050
+CRM_PORT=${DEMO_CRM_PORT:-4000}
+MW_PORT=${DEMO_MW_PORT:-5050}
+CRM=http://127.0.0.1:$CRM_PORT
+MW=http://127.0.0.1:$MW_PORT
 TOKEN=autosmart-dev-token
+
+# The demo must talk to the services it starts itself, not to older copies already running.
+for p in "$CRM_PORT" "$MW_PORT"; do
+  if lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "Port $p is already in use (another CRM/middleware still running?):"
+    lsof -nP -iTCP:"$p" -sTCP:LISTEN | awk 'NR>1{print "  pid " $2 " " $1}' | sort -u
+    echo "Stop it (Ctrl+C in its terminal, or kill <pid>), or pick other ports:"
+    echo "  DEMO_CRM_PORT=4100 DEMO_MW_PORT=5150 ./scripts/demo.sh"
+    exit 1
+  fi
+done
 LOGDIR=data/demo
 mkdir -p "$LOGDIR"
 rm -f "$LOGDIR"/*.json
@@ -18,19 +32,26 @@ bold() { printf "\n\033[1m%s\033[0m\n" "$*"; }
 note() { printf "  \033[2m%s\033[0m\n" "$*"; }
 
 start_crm() {
-  CRM_DATA_FILE="$LOGDIR/crm.json" CRM_CHAOS_SLOW=0 CRM_CHAOS_ERROR=0 CRM_CHAOS_RATE_LIMIT=0 \
+  CRM_PORT=$CRM_PORT CRM_DATA_FILE="$LOGDIR/crm.json" CRM_CHAOS_SLOW=0 CRM_CHAOS_ERROR=0 CRM_CHAOS_RATE_LIMIT=0 \
   CRM_SLOW_MIN_SECONDS=6 CRM_SLOW_MAX_SECONDS=7 CRM_RETRY_AFTER_SECONDS=1 \
     python3 -m crm.server >>"$LOGDIR/crm.log" 2>&1 &
   CRM_PID=$!
-  wait_for "$CRM/healthz"
+  wait_for "$CRM/healthz" "$CRM_PID" crm.log
 }
 start_mw() {
-  MW_DATA_FILE="$LOGDIR/middleware.json" BACKOFF_BASE_SECONDS=1 MAX_ATTEMPTS=4 \
+  MW_PORT=$MW_PORT CRM_BASE_URL=$CRM MW_DATA_FILE="$LOGDIR/middleware.json" BACKOFF_BASE_SECONDS=1 MAX_ATTEMPTS=4 \
     python3 -m middleware.server >>"$LOGDIR/middleware.log" 2>&1 &
   MW_PID=$!
-  wait_for "$MW/healthz"
+  wait_for "$MW/healthz" "$MW_PID" middleware.log
 }
-wait_for() { for _ in $(seq 1 50); do curl -sf "$1" >/dev/null && return 0; sleep 0.1; done; echo "service at $1 did not start"; exit 1; }
+wait_for() {  # wait_for <url> <pid> <log>: the process WE started must be alive and answering
+  for _ in $(seq 1 50); do
+    if ! kill -0 "$2" 2>/dev/null; then echo "service for $1 exited, see $LOGDIR/$3:"; tail -3 "$LOGDIR/$3"; exit 1; fi
+    curl -sf "$1" >/dev/null && return 0
+    sleep 0.1
+  done
+  echo "service at $1 did not start"; exit 1
+}
 cleanup() {
   if [ "${KEEP:-0}" = "1" ]; then
     bold "Services left running (CRM pid $CRM_PID, middleware pid $MW_PID). Leads view: $CRM/leads"
@@ -86,6 +107,16 @@ leads
 
 bold "R2  Phone '0812 0000 0009' (local, not a valid MY number) -> NOT sent, parked as needs_review"
 webhook samples/05_wa_local_indonesian.json
+event qiscus:70004325:550001005
+
+bold "R2  Admin checks the chat in Qiscus and fixes the phone -> lead is created"
+note "a wrong correction is refused by the same normalizer:"
+printf "  -> %s\n" "$(curl -s -w ' HTTP %{http_code}' -X POST "$MW/admin/fix-phone" -H 'Content-Type: application/json' \
+  -d '{"key":"qiscus:70004325:550001005","phone":"0812 0000 0009"}' | tr -d '\n' | tr -s ' ')"
+note "the right number (Indonesian, written with +62):"
+printf "  -> %s\n" "$(curl -s -w ' HTTP %{http_code}' -X POST "$MW/admin/fix-phone" -H 'Content-Type: application/json' \
+  -d '{"key":"qiscus:70004325:550001005","phone":"+62 812-0000-0009"}' | tr -d '\n' | tr -s ' ')"
+settle
 event qiscus:70004325:550001005
 
 bold "R4  CRM returns 503 twice -> middleware answers Qiscus at once, retries with backoff, lead created"

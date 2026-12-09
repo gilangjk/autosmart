@@ -4,6 +4,8 @@
   GET  /admin/events[?status=dead]    event log / dead-letter list (JSON)
   POST /admin/replay                  move dead-letter events back to the queue
                                       body: {"keys": [...]} (optional, default all dead)
+  POST /admin/fix-phone               correct the phone of a needs_review event and send it
+                                      body: {"key": "qiscus:...", "phone": "+62 812-..."}
   GET  /healthz                       liveness + queue counters
 
 Run:  python3 -m middleware.server
@@ -18,6 +20,7 @@ from urllib.parse import urlparse, parse_qs
 
 from middleware.crm_client import CRMClient
 from middleware.mapping import MalformedWebhook, NotALeadEvent, idempotency_key, to_lead
+from middleware.phone import normalize
 from middleware.store import EventStore
 from middleware.worker import DeliveryWorker
 
@@ -94,6 +97,31 @@ class App:
                  key, lead["source"], lead.get("phone"))
         return 202, {"status": "accepted", "key": key}
 
+    def fix_phone(self, body):
+        """Human correction for a needs_review event. Returns (http_status, body)."""
+        if not isinstance(body, dict) or not body.get("key") or not body.get("phone"):
+            return 400, {"error": "validation_error", "reason": "body must be {\"key\": ..., \"phone\": ...}"}
+        key, raw = body["key"], body["phone"]
+        # The correction goes through the same normalizer, so an admin can't store a bad number either.
+        phone, err = normalize(raw, self.config.default_country)
+        if not phone:
+            log.warning("fix-phone rejected key=%s phone=%r: %s", key, raw, err)
+            return 400, {"error": "invalid_phone", "reason": "%r: %s" % (raw, err)}
+
+        decision, ev = self.store.fix_phone(key, phone, self.config.returning_window_days)
+        if decision == "not_found":
+            return 404, {"error": "not_found", "reason": "no event with key %s" % key}
+        if decision == "conflict":
+            return 409, {"error": "conflict",
+                         "reason": "event is %s, only needs_review events can be fixed" % ev["status"]}
+        if decision == "skipped":
+            log.info("fix-phone key=%s phone=%s: %s", key, phone, ev["skipped_because"])
+            return 200, {"status": "skipped_returning_customer", "phone": phone, "lead_id": ev.get("lead_id")}
+
+        self.worker.schedule(key)
+        log.info("fix-phone key=%s phone %r -> %s, queued for CRM", key, ev["info"].get("phone_raw"), phone)
+        return 202, {"status": "accepted", "key": key, "phone": phone}
+
 
 def make_handler(app):
     cfg = app.config
@@ -166,6 +194,14 @@ def make_handler(app):
                     app.worker.schedule(k)
                 log.info("replayed %d dead-letter event(s)", len(moved))
                 return self._send(200, {"replayed": moved})
+
+            if url.path == "/admin/fix-phone":
+                raw = self._read_body() or b"{}"
+                try:
+                    body = json.loads(raw.decode("utf-8") or "{}")
+                except (ValueError, UnicodeDecodeError):
+                    return self._send(400, {"error": "invalid JSON"})
+                return self._send(*app.fix_phone(body))
             return self._send(404, {"error": "not_found"})
 
     return Handler

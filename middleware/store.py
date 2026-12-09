@@ -85,25 +85,70 @@ class EventStore:
                 return "review", event
 
             ck = info.get("customer_key")
-            prev_key = self.customers.get(ck) if ck else None
-            prev = self.events.get(prev_key) if prev_key else None
-            if prev and prev["status"] in ACTIVE and window_days > 0:
-                this_at = parse_ts(lead.get("created_at")) or utcnow()
-                prev_at = parse_ts(prev["lead"].get("created_at")) or parse_ts(prev["received_at"])
-                if prev_at and abs(this_at - prev_at) < timedelta(days=window_days):
-                    event["status"] = "skipped"
-                    event["lead_id"] = prev.get("lead_id")
-                    event["last_error"] = None
-                    event["skipped_because"] = "returning customer, existing lead from event %s" % prev_key
-                    self.events[key] = event
-                    self._flush()
-                    return "skipped", event
+            prev_key = self._recent_active(ck, lead, window_days)
+            if prev_key:
+                self._mark_skipped(event, prev_key)
+                self.events[key] = event
+                self._flush()
+                return "skipped", event
 
             self.events[key] = event
             if ck:
                 self.customers[ck] = key
             self._flush()
             return "queued", event
+
+    def _recent_active(self, ck, lead, window_days):
+        """Key of this customer's active lead event within the window, else None. Caller holds lock."""
+        prev_key = self.customers.get(ck) if ck else None
+        prev = self.events.get(prev_key) if prev_key else None
+        if not prev or prev["status"] not in ACTIVE or window_days <= 0:
+            return None
+        this_at = parse_ts(lead.get("created_at")) or utcnow()
+        prev_at = parse_ts(prev["lead"].get("created_at")) or parse_ts(prev["received_at"])
+        if prev_at and abs(this_at - prev_at) < timedelta(days=window_days):
+            return prev_key
+        return None
+
+    def _mark_skipped(self, event, prev_key):
+        event["status"] = "skipped"
+        event["lead_id"] = self.events[prev_key].get("lead_id")
+        event["last_error"] = None
+        event["skipped_because"] = "returning customer, existing lead from event %s" % prev_key
+
+    def fix_phone(self, key, phone, window_days):
+        """Apply a human-corrected E.164 phone to a needs_review event.
+
+        Returns (decision, event): "not_found" | "conflict" (not in needs_review) |
+        "skipped" (corrected number belongs to a customer with a recent lead) | "queued".
+        """
+        with self.lock:
+            ev = self.events.get(key)
+            if not ev:
+                return "not_found", None
+            if ev["status"] != "needs_review":
+                return "conflict", dict(ev)
+
+            now = iso(utcnow())
+            ev["lead"]["phone"] = phone
+            ev["info"]["phone_error"] = None
+            ev["info"]["phone_fixed_by_admin"] = True
+            ck = "phone:" + phone
+            ev["info"]["customer_key"] = ck
+            ev["updated_at"] = now
+            ev["history"].append({"at": now, "note": "phone corrected %r -> %s" % (ev["info"].get("phone_raw"), phone)})
+
+            prev_key = self._recent_active(ck, ev["lead"], window_days)
+            if prev_key:
+                self._mark_skipped(ev, prev_key)
+                ev["history"].append({"at": now, "note": ev["skipped_because"]})
+                self._flush()
+                return "skipped", dict(ev)
+
+            ev.update(status="pending", attempts=0, last_error=None, next_attempt_at=now)
+            self.customers[ck] = key
+            self._flush()
+            return "queued", dict(ev)
 
     def record_ignored(self, key, reason):
         with self.lock:

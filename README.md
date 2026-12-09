@@ -51,13 +51,15 @@ curl -i -X POST http://127.0.0.1:5050/webhooks/qiscus/new-session \
 open http://127.0.0.1:4000/leads
 ```
 
-**Automated tests:** 50 tests, ~20 s. They include end-to-end runs where the real middleware talks to the real mock CRM:
+**Automated tests:** 53 tests, ~20 s. They include end-to-end runs where the real middleware talks to the real mock CRM:
 
 ```bash
 python3 -m unittest discover -s tests -t . -v
 ```
 
 > Port 5000 is taken by AirPlay Receiver on macOS, which is why the middleware uses 5050.
+> The demo refuses to start if 4000 or 5050 is already in use (e.g. a CRM you started by hand), so it never talks to
+> a stale copy. Stop that copy, or run on other ports: `DEMO_CRM_PORT=4100 DEMO_MW_PORT=5150 ./scripts/demo.sh`.
 
 ---
 
@@ -70,6 +72,7 @@ python3 -m unittest discover -s tests -t . -v
 | `POST` | `/webhooks/qiscus/new-session` | Receives the Qiscus webhook |
 | `GET` | `/admin/events[?status=dead\|needs_review\|…]` | Every event with its status, attempts and error history |
 | `POST` | `/admin/replay` | Re-queues dead-letter events. Body `{"keys":[…]}` or `{}` for all |
+| `POST` | `/admin/fix-phone` | Corrects the phone of a `needs_review` event and sends it to the CRM. Body `{"key":"qiscus:…","phone":"+62 812-…"}` |
 | `GET` | `/healthz` | Liveness plus counts per status |
 
 ### What happens to a webhook
@@ -163,8 +166,23 @@ problem AutoSmart has today. Setting `DEFAULT_COUNTRY=ID` (for example on a depl
 - Sending it with a guessed or empty phone would recreate the "wrong phone numbers" problem the project is meant to fix.
 - For WhatsApp this should be very rare in practice, because WhatsApp always supplies the full international number. A failure
   there most likely signals a mapping bug, which is another reason to make it visible and not hide it.
-- `GET /admin/events?status=needs_review` lists them. In production this would feed an alert or a daily
-  report to the AutoSmart admin. They can still find the customer in Qiscus, since the room id is kept.
+- `GET /admin/events?status=needs_review` lists them with the raw number and the reason. In production this would
+  feed an alert or a daily report to the AutoSmart admin, who can find the customer in Qiscus (the room id is kept).
+- Once the admin knows the right number, `POST /admin/fix-phone` sends the lead:
+
+  ```bash
+  curl -s "http://127.0.0.1:5050/admin/events?status=needs_review" | python3 -m json.tool
+  curl -s -X POST http://127.0.0.1:5050/admin/fix-phone -H 'Content-Type: application/json' \
+       -d '{"key":"qiscus:70004325:550001005","phone":"+62 812-0000-0009"}'
+  ```
+
+  - The corrected number goes through **the same normalizer**, so a wrong correction is refused (`400 invalid_phone`)
+    and the event stays in `needs_review`.
+  - Only `needs_review` events can be fixed (`409` otherwise, `404` for an unknown key), so a lead can't be sent twice this way.
+  - The returning-customer rule still applies: if the corrected number belongs to a customer who already has a recent
+    lead, no new lead is created (`skipped_returning_customer` with the existing `lead_id`).
+  - The original webhook stays deduplicated: if Qiscus redelivers it after the fix, the answer is still `duplicate`.
+  - The event history records the change (`phone corrected '0812 0000 0009' -> +6281200000009`) for audit.
 
 ### 3.3 c) What the service returns to Qiscus when the CRM is down
 
@@ -259,7 +277,7 @@ crm/              mock CRM: server, validation, storage, leads view
 samples/          8 webhooks: WA text, WA image+caption, FB, IG, bad phone, ID number, returning customers
 scripts/demo.sh   curl demo of R1-R4 + B1 (R5)
 scripts/seed_crm.py  "today's" messy CRM data for the leads view
-tests/            50 unittest cases (unit + end-to-end)
+tests/            53 unittest cases (unit + end-to-end)
 ```
 
 ## 6. What I would improve with more time
@@ -269,7 +287,8 @@ tests/            50 unittest cases (unit + end-to-end)
 - **Real storage and several workers:** Postgres with a unique key, a proper queue (SQS/Redis), so the middleware can scale out.
 - **Verify the webhook's origin:** use Qiscus's signature if available; otherwise a secret plus an IP allow-list.
 - **Alerting:** notify Slack/email when the dead-letter or `needs_review` list grows, plus metrics (lead capture rate, CRM error rate, delivery latency).
-- **A small admin UI** for dead-letter/needs-review: fix a phone by hand and replay.
+- **Protect the admin endpoints** (`/admin/*`) with a token or keep them on an internal network only. They are open here because everything runs locally.
+- **A small admin UI** on top of `/admin/events`, `/admin/fix-phone` and `/admin/replay`, so AutoSmart staff don't need curl.
 - **Update the lead for returning customers**, once the CRM exposes an update endpoint.
 - Phone validation with `libphonenumber` (`phonenumbers`) for full number-range accuracy. I kept the standard library only to make it easy to run.
 - **B2:** `docker compose up`. I left it out because Docker wasn't available on my machine to test it, and the services already start with one command.
