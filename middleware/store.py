@@ -8,6 +8,9 @@ Every webhook becomes one *event*, keyed by its idempotency key. Event states:
   needs_review   cannot become a lead without a human (e.g. phone not normalizable)
   skipped        returning customer inside the window; existing lead referenced
   ignored        not a lead event (other webhook type)
+  resolved       closed by an admin without sending (e.g. lead found in the CRM after an
+                 UNCERTAIN timeout, or spam). Never replayed; counts as the customer's lead
+                 when the admin gave the CRM lead_id
 
 A JSON file is used so state survives restarts and a reviewer can read it.
 Trade-off: single process only, whole-file rewrite per change. In production
@@ -19,6 +22,14 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 ACTIVE = ("pending", "created")
+
+
+RESOLVABLE = ("dead", "needs_review")
+
+
+def _is_active(ev):
+    """Does this event stand for a lead that exists (or will exist) in the CRM?"""
+    return ev["status"] in ACTIVE or (ev["status"] == "resolved" and bool(ev.get("lead_id")))
 
 
 def utcnow():
@@ -102,7 +113,7 @@ class EventStore:
         """Key of this customer's active lead event within the window, else None. Caller holds lock."""
         prev_key = self.customers.get(ck) if ck else None
         prev = self.events.get(prev_key) if prev_key else None
-        if not prev or prev["status"] not in ACTIVE or window_days <= 0:
+        if not prev or not _is_active(prev) or window_days <= 0:
             return None
         this_at = parse_ts(lead.get("created_at")) or utcnow()
         prev_at = parse_ts(prev["lead"].get("created_at")) or parse_ts(prev["received_at"])
@@ -149,6 +160,29 @@ class EventStore:
             self.customers[ck] = key
             self._flush()
             return "queued", dict(ev)
+
+    def resolve(self, key, note, lead_id=None):
+        """Close a dead / needs_review event by hand, without sending it to the CRM.
+
+        Returns (decision, event): "not_found" | "conflict" (not dead/needs_review) | "resolved".
+        last_error is kept so the audit trail shows what went wrong and how it was closed.
+        """
+        with self.lock:
+            ev = self.events.get(key)
+            if not ev:
+                return "not_found", None
+            if ev["status"] not in RESOLVABLE:
+                return "conflict", dict(ev)
+            now = iso(utcnow())
+            ev["resolution"] = {"from_status": ev["status"], "note": note, "lead_id": lead_id, "at": now}
+            ev["status"] = "resolved"
+            if lead_id:
+                ev["lead_id"] = lead_id
+            ev["updated_at"] = now
+            ev["history"].append({"at": now, "note": "resolved by admin%s: %s"
+                                  % (" (CRM lead %s)" % lead_id if lead_id else "", note)})
+            self._flush()
+            return "resolved", dict(ev)
 
     def record_ignored(self, key, reason):
         with self.lock:

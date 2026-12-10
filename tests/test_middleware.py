@@ -288,6 +288,56 @@ class E2E(unittest.TestCase):
         self.wait_idle()
         self.assertEqual(len(self.crm_leads()), 1)
 
+    # ---- admin: resolve a dead / needs_review event without sending it ----
+    def resolve(self, body):
+        return http("POST", self.mw_url + "/admin/resolve", json.dumps(body).encode(),
+                    {"Content-Type": "application/json"})
+
+    def test_resolve_uncertain_timeout_when_lead_found_in_crm(self):
+        self.app.client.timeout = 0.3
+        self.script_crm("slow")
+        _, resp, _ = self.send("01_wa_text.json")
+        key = resp["key"]
+        self.wait_idle()
+        time.sleep(self.crm_slow)
+        self.assertIn("UNCERTAIN", self.event(key)["last_error"])
+        crm_id = self.crm_leads()[0]["id"]
+
+        status, body = self.resolve({"key": key, "note": "found in CRM by external_ref", "lead_id": crm_id})
+        self.assertEqual((status, body["status"], body["from_status"], body["lead_id"]),
+                         (200, "resolved", "dead", crm_id))
+        ev = self.event(key)
+        self.assertEqual((ev["status"], ev["lead_id"]), ("resolved", crm_id))
+        self.assertIn("UNCERTAIN", ev["last_error"], "audit trail keeps the original problem")
+
+        # a resolved event is never replayed, so no duplicate
+        self.assertEqual(http("POST", self.mw_url + "/admin/replay", b"{}")[1]["replayed"], [])
+        # and it still counts as the customer's lead for the returning-customer rule
+        status, body, _ = self.send("07_wa_returning_same_week.json")
+        self.assertEqual((body["status"], body["lead_id"]), ("skipped_returning_customer", crm_id))
+        self.wait_idle()
+        self.assertEqual(len(self.crm_leads()), 1)
+
+    def test_resolve_needs_review_without_sending(self):
+        _, resp, _ = self.send("05_wa_local_indonesian.json")
+        key = "qiscus:70004325:550001005"
+        status, body = self.resolve({"key": key, "note": "spam, no real customer"})
+        self.assertEqual((status, body["from_status"], body["lead_id"]), (200, "needs_review", None))
+        self.assertEqual(self.event(key)["status"], "resolved")
+        self.assertEqual(self.fix({"key": key, "phone": "+6281200000009"})[0], 409)
+        self.wait_idle()
+        self.assertEqual(self.crm_leads(), [])
+
+    def test_resolve_errors(self):
+        self.assertEqual(self.resolve({"key": "qiscus:nope:1", "note": "x"})[0], 404)
+        self.assertEqual(self.resolve({"key": "qiscus:nope:1"})[0], 400)          # note is required
+        self.assertEqual(self.resolve({"key": "qiscus:nope:1", "note": "  "})[0], 400)
+        self.assertEqual(http("POST", self.mw_url + "/admin/resolve", b"{bad")[0], 400)
+        _, resp, _ = self.send("01_wa_text.json")
+        self.wait_idle()
+        self.assertEqual(self.resolve({"key": resp["key"], "note": "x"})[0], 409)  # already created
+        self.assertEqual(self.event(resp["key"])["status"], "created")
+
     def test_returning_customer_window(self):
         self.send("01_wa_text.json")
         self.wait_idle()

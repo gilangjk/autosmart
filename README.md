@@ -54,7 +54,7 @@ curl -i -X POST http://127.0.0.1:5050/webhooks/qiscus/new-session \
 open http://127.0.0.1:4000/leads
 ```
 
-**Automated tests:** 53 tests, ~20 s. They include end-to-end runs where the real middleware talks to the real mock CRM:
+**Automated tests:** 56 tests, ~20 s. They include end-to-end runs where the real middleware talks to the real mock CRM:
 
 ```bash
 python3 -m unittest discover -s tests -t . -v
@@ -76,6 +76,7 @@ python3 -m unittest discover -s tests -t . -v
 | `GET` | `/admin/events[?status=dead\|needs_review\|…]` | Every event with its status, attempts and error history |
 | `POST` | `/admin/replay` | Re-queues dead-letter events. Body `{"keys":[…]}` or `{}` for all |
 | `POST` | `/admin/fix-phone` | Corrects the phone of a `needs_review` event and sends it to the CRM. Body `{"key":"qiscus:…","phone":"+62 812-…"}` |
+| `POST` | `/admin/resolve` | Closes a `dead` or `needs_review` event **without** sending it (lead already found in the CRM, or spam). Body `{"key":"qiscus:…","note":"why","lead_id":"LD-… (optional)"}` |
 | `GET` | `/healthz` | Liveness plus counts per status |
 
 ### What happens to a webhook
@@ -209,6 +210,9 @@ for duplicates. A naive "timeout → retry" would create duplicate leads. So:
    and is not retried automatically. A missing lead can be found and replayed; a duplicate lead
    spreads confusion in sales. With a CRM lookup endpoint (`GET /api/leads?external_ref=…`), this would become an
    automatic check-then-retry.
+4. The admin looks up the `external_ref` (the Qiscus room id, the middle part of the key) in the CRM.
+   Lead found: `POST /admin/resolve` with its `lead_id`, which closes the event for good and still counts it as the
+   customer's lead. Lead missing: `POST /admin/replay` with that key.
 
 `test_timeout_is_not_blindly_retried` proves this: the CRM ends up with exactly one lead.
 
@@ -282,7 +286,7 @@ docs/TEST_CASES.md  every scenario of the brief as a manual test case with its c
 docs/ARCHITECTURE.md  architecture diagrams and design explanation (Bahasa Indonesia)
 scripts/demo.sh   curl demo of R1-R4 + B1 (R5)
 scripts/seed_crm.py  "today's" messy CRM data for the leads view
-tests/            53 unittest cases (unit + end-to-end)
+tests/            56 unittest cases (unit + end-to-end)
 ```
 
 ## 6. What I would improve with more time
@@ -293,7 +297,7 @@ tests/            53 unittest cases (unit + end-to-end)
 - **Verify the webhook's origin:** use Qiscus's signature if available; otherwise a secret plus an IP allow-list.
 - **Alerting:** notify Slack/email when the dead-letter or `needs_review` list grows, plus metrics (lead capture rate, CRM error rate, delivery latency).
 - **Protect the admin endpoints** (`/admin/*`) with a token or keep them on an internal network only. They are open here because everything runs locally.
-- **A small admin UI** on top of `/admin/events`, `/admin/fix-phone` and `/admin/replay`, so AutoSmart staff don't need curl.
+- **A small admin UI** on top of `/admin/events`, `/admin/fix-phone`, `/admin/replay` and `/admin/resolve`, so AutoSmart staff don't need curl.
 - **Update the lead for returning customers**, once the CRM exposes an update endpoint.
 - Phone validation with `libphonenumber` (`phonenumbers`) for full number-range accuracy. I kept the standard library only to make it easy to run.
 - **B2:** `docker compose up`. I left it out because Docker wasn't available on my machine to test it, and the services already start with one command.

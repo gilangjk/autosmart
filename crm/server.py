@@ -253,10 +253,16 @@ def make_handler(state):
     return Handler
 
 
+class _Server(ThreadingHTTPServer):
+    # The stdlib default listen backlog is 5: a burst of simultaneous webhooks would get
+    # "connection reset" before a thread even picks them up.
+    request_queue_size = 128
+
+
 def build_server(config=None):
     config = config or Config()
     state = CRMState(config)
-    httpd = ThreadingHTTPServer((config.host, config.port), make_handler(state))
+    httpd = _Server((config.host, config.port), make_handler(state))
     httpd.daemon_threads = True
     return httpd, state
 

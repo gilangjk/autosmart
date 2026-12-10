@@ -24,7 +24,7 @@ flowchart LR
         M --> S[("Event Store<br/>store.py<br/>data/middleware_events.json")]
         S --> W["Delivery Worker<br/>worker.py<br/>(thread background)"]
         W --> CL["CRM Client<br/>crm_client.py"]
-        A["Admin API<br/>/admin/events · replay · fix-phone"] --> S
+        A["Admin API<br/>/admin/events · replay · fix-phone · resolve"] --> S
     end
 
     CL -- "POST /api/leads<br/>Bearer token" --> CRM
@@ -68,6 +68,7 @@ Di antara keduanya ada **Event Store** yang tahan restart. Webhook yang sudah di
 | `GET /admin/events[?status=...]` | Melihat semua event atau yang berstatus tertentu (misalnya `dead`, `needs_review`). |
 | `POST /admin/replay` | Mengembalikan event `dead` ke antrean (semua, atau `{"keys":[...]}` tertentu). |
 | `POST /admin/fix-phone` | Admin memperbaiki nomor telepon event `needs_review`, lalu event dikirim ulang. |
+| `POST /admin/resolve` | Admin menutup event `dead` / `needs_review` **tanpa** mengirim ke CRM (misalnya lead ternyata sudah ada, atau spam). Wajib ada `note`; `lead_id` opsional. |
 | `GET /healthz` | Cek hidup + jumlah event per status. |
 
 ---
@@ -138,6 +139,9 @@ stateDiagram-v2
     pending --> dead: retry habis (5x) / 400 / 401 / timeout (UNCERTAIN)
 
     dead --> pending: POST /admin/replay
+    dead --> resolved: POST /admin/resolve
+    needs_review --> resolved: POST /admin/resolve
+    resolved --> [*]
     created --> [*]
 ```
 
@@ -145,8 +149,9 @@ stateDiagram-v2
 |---|---|---|
 | `pending` | Di antrean atau sedang menunggu retry. | Tidak ada, worker yang mengurus. |
 | `created` | Lead sudah ada di CRM (`lead_id` terisi). | Tidak ada. |
-| `dead` | Worker menyerah. `last_error` menjelaskan alasannya. | Admin cek, lalu `/admin/replay`. |
-| `needs_review` | Nomor telepon tidak bisa dinormalisasi dengan yakin. | Admin `/admin/fix-phone`. |
+| `dead` | Worker menyerah. `last_error` menjelaskan alasannya. | Admin cek, lalu `/admin/replay` atau `/admin/resolve`. |
+| `needs_review` | Nomor telepon tidak bisa dinormalisasi dengan yakin. | Admin `/admin/fix-phone`, atau `/admin/resolve` kalau spam. |
+| `resolved` | Ditutup admin tanpa dikirim, dengan catatan alasan. `last_error` lama tetap disimpan sebagai jejak audit. | Tidak ada. Tidak akan pernah di-replay. |
 | `skipped` | Pelanggan lama kembali dalam 30 hari; tidak dibuat lead baru. | Tidak ada. |
 | `ignored` | Webhook bukan event lead. | Tidak ada. |
 
@@ -172,7 +177,9 @@ CRM AutoSmart **menyimpan lead dulu, baru menjawab** (bisa sampai 10 detik), dan
 Dua lapis pertahanan:
 
 1. **Timeout middleware (15 dtk) lebih panjang dari CRM paling lambat (10 dtk).** Dalam kondisi normal, middleware menunggu sampai 201 datang, jadi timeout tidak terjadi. Ini aman karena Qiscus sudah dijawab sebelumnya.
-2. **Kalau tetap timeout**, event ditandai `UNCERTAIN` dan tidak di-retry otomatis. Admin cek CRM berdasarkan `external_ref`. Kalau lead sudah ada, selesai; kalau belum, baru `/admin/replay`.
+2. **Kalau tetap timeout**, event ditandai `UNCERTAIN` dan tidak di-retry otomatis. Admin cek CRM berdasarkan `external_ref` (room id, bagian tengah key). Kalau lead sudah ada, tutup dengan `/admin/resolve` + `lead_id`; kalau belum, baru `/admin/replay`.
+
+Event `resolved` yang membawa `lead_id` tetap dihitung sebagai lead milik pelanggan itu, jadi aturan *returning customer* tetap berlaku: kalau pelanggan yang sama kembali dalam 30 hari, tidak dibuat lead baru.
 
 Trade-off: lebih baik satu lead perlu dicek manusia daripada sales menelepon pelanggan yang sama dua kali.
 
@@ -260,7 +267,7 @@ flowchart LR
     WK --> DB
     MQ -. gagal permanen .-> DLQ[["Dead-letter queue"]]
     DLQ --> AL["Alert<br/>Slack / email"]
-    DB --> DASH["Dashboard admin<br/>review & replay"]
+    DB --> DASH["Dashboard admin<br/>review, replay, resolve"]
 ```
 
 | Sekarang | Produksi |

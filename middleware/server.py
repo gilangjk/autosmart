@@ -6,6 +6,8 @@
                                       body: {"keys": [...]} (optional, default all dead)
   POST /admin/fix-phone               correct the phone of a needs_review event and send it
                                       body: {"key": "qiscus:...", "phone": "+62 812-..."}
+  POST /admin/resolve                 close a dead / needs_review event without sending it
+                                      body: {"key": "qiscus:...", "note": "...", "lead_id": "LD-..."}
   GET  /healthz                       liveness + queue counters
 
 Run:  python3 -m middleware.server
@@ -122,6 +124,24 @@ class App:
         log.info("fix-phone key=%s phone %r -> %s, queued for CRM", key, ev["info"].get("phone_raw"), phone)
         return 202, {"status": "accepted", "key": key, "phone": phone}
 
+    def resolve(self, body):
+        """Human decision to close a dead / needs_review event. Returns (http_status, body)."""
+        if not isinstance(body, dict) or not body.get("key") or not str(body.get("note") or "").strip():
+            return 400, {"error": "validation_error",
+                         "reason": "body must be {\"key\": ..., \"note\": ..., \"lead_id\": optional}"}
+        key, note = body["key"], str(body["note"]).strip()
+        lead_id = str(body["lead_id"]).strip() if body.get("lead_id") else None
+        decision, ev = self.store.resolve(key, note, lead_id)
+        if decision == "not_found":
+            return 404, {"error": "not_found", "reason": "no event with key %s" % key}
+        if decision == "conflict":
+            return 409, {"error": "conflict",
+                         "reason": "event is %s, only dead or needs_review events can be resolved" % ev["status"]}
+        log.info("event resolved by admin key=%s from=%s lead_id=%s: %s",
+                 key, ev["resolution"]["from_status"], lead_id, note)
+        return 200, {"status": "resolved", "key": key, "from_status": ev["resolution"]["from_status"],
+                     "lead_id": ev.get("lead_id")}
+
 
 def make_handler(app):
     cfg = app.config
@@ -202,14 +222,28 @@ def make_handler(app):
                 except (ValueError, UnicodeDecodeError):
                     return self._send(400, {"error": "invalid JSON"})
                 return self._send(*app.fix_phone(body))
+
+            if url.path == "/admin/resolve":
+                raw = self._read_body() or b"{}"
+                try:
+                    body = json.loads(raw.decode("utf-8") or "{}")
+                except (ValueError, UnicodeDecodeError):
+                    return self._send(400, {"error": "invalid JSON"})
+                return self._send(*app.resolve(body))
             return self._send(404, {"error": "not_found"})
 
     return Handler
 
 
+class _Server(ThreadingHTTPServer):
+    # The stdlib default listen backlog is 5: a burst of simultaneous webhooks would get
+    # "connection reset" before a thread even picks them up.
+    request_queue_size = 128
+
+
 def build(config=None, crm_extra_headers=None):
     app = App(config, crm_extra_headers)
-    httpd = ThreadingHTTPServer((app.config.host, app.config.port), make_handler(app))
+    httpd = _Server((app.config.host, app.config.port), make_handler(app))
     httpd.daemon_threads = True
     return httpd, app
 

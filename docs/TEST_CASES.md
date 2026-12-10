@@ -16,7 +16,7 @@ lead created in R1-01). All names and numbers are fictional; most come from the 
 | [2. R1 Field mapping](#2-r1--field-mapping) | wa/fb/ig/other → CRM source, image with caption, non-lead and broken webhooks |
 | [3. R3 No duplicate leads](#3-r3--no-duplicate-leads) | same webhook twice, 5 copies at once |
 | [4. 3.3 Returning customer](#4-33--returning-customer) | 2 days later vs 6 weeks later |
-| [5. R2 Phone normalization](#5-r2--phone-normalization-appendix-c) | all 10 rows of Appendix C, needs_review, admin fix |
+| [5. R2 Phone normalization](#5-r2--phone-normalization-appendix-c) | all 10 rows of Appendix C, needs_review, admin fix, admin resolve |
 | [6. R4 Resilient error handling + B1](#6-r4--resilient-error-handling--b1-retry-and-dead-letter) | 503, 429, slow CRM, CRM down, dead-letter, replay |
 | [7. Clean up](#7-clean-up) | stop and remove test data |
 
@@ -425,7 +425,36 @@ curl -s -w '  HTTP %{http_code}\n' -X POST $MW/admin/fix-phone -H 'Content-Type:
 
 Expected: `HTTP 404` (no such event), then `HTTP 409` (already fixed). An event can never be sent twice.
 
-**TC-R2-06 Default country is configurable (optional, needs a restart)**
+**TC-R2-06 Admin resolve: close a needs_review event without sending it**
+
+Row 10 is still in `needs_review`. Suppose the agent decides it is not a real customer (for example a test
+number). Closing it needs a note, so the reason is on record:
+
+```bash
+curl -s -w '  HTTP %{http_code}\n' -X POST $MW/admin/resolve -H 'Content-Type: application/json' -d '{"key":"qiscus:72000010:552000010"}'
+```
+
+```bash
+curl -s -w '  HTTP %{http_code}\n' -X POST $MW/admin/resolve -H 'Content-Type: application/json' -d '{"key":"qiscus:72000010:552000010","note":"test number, not a real customer"}'
+```
+
+```bash
+events resolved; leads | grep "Phone Row 10"
+```
+
+Expected: `HTTP 400` (note missing), then `HTTP 200` with `"status": "resolved"` and `"from_status": "needs_review"`.
+The event is listed as `resolved` and keeps its original phone error. No Phone Row 10 lead in the CRM.
+
+The same call on an event that is already `created` (Row 9) is refused:
+
+```bash
+curl -s -w '  HTTP %{http_code}\n' -X POST $MW/admin/resolve -H 'Content-Type: application/json' -d '{"key":"qiscus:72000009:552000009","note":"x"}'
+```
+
+Expected: `HTTP 409`. Only `dead` and `needs_review` events can be resolved. For a `dead` event marked
+`UNCERTAIN` (see "Not covered here"), add `"lead_id":"LD-…"` once the lead is found in the CRM.
+
+**TC-R2-07 Default country is configurable (optional, needs a restart)**
 
 Stop Tab 2 (Ctrl+C) and start it with Indonesia as the default, keeping its data:
 
@@ -599,6 +628,7 @@ Two behaviours need special timing or a broken config, so they are only in the a
 
 - **CRM timeout** (`test_timeout_is_not_blindly_retried`): when the middleware stops waiting, the lead
   may already exist, so the event is not retried automatically. It goes to dead-letter with a note to
-  check the CRM first, which avoids the duplicate from TC-CRM-07.
+  check the CRM first, which avoids the duplicate from TC-CRM-07. If the lead is there, the admin closes the
+  event with `POST /admin/resolve` and its `lead_id` (`test_resolve_uncertain_timeout_when_lead_found_in_crm`).
 - **Non-retryable CRM error** (`test_non_retryable_400_goes_to_dead_letter_once`): a 400 or 401 goes
   to dead-letter after one attempt, because sending the same request again cannot help.
