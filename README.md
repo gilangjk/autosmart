@@ -38,6 +38,9 @@ python3 --version          # 3.9 or newer, that's the only requirement
 KEEP=1 ./scripts/demo.sh     # same, but leaves them running so you can open the leads view
 ```
 
+To test one scenario at a time by hand, follow [docs/TEST_CASES.md](docs/TEST_CASES.md): every case
+from the brief with its curl command and the expected result.
+
 **Option B: run the services yourself** (two terminals):
 
 ```bash
@@ -275,6 +278,8 @@ middleware/
   crm_client.py   classifies every CRM outcome (created/retry/fatal/uncertain)
 crm/              mock CRM: server, validation, storage, leads view
 samples/          9 webhooks: WA text, WA image+caption, FB, IG, other (Telegram), bad phone, ID number, returning customers
+docs/TEST_CASES.md  every scenario of the brief as a manual test case with its curl command
+docs/ARCHITECTURE.md  architecture diagrams and design explanation (Bahasa Indonesia)
 scripts/demo.sh   curl demo of R1-R4 + B1 (R5)
 scripts/seed_crm.py  "today's" messy CRM data for the leads view
 tests/            53 unittest cases (unit + end-to-end)
