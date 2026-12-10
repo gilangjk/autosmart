@@ -334,7 +334,14 @@ to a lead that can't be processed, and how an admin would recover it.
 - **A confident but wrong diagnosis.** When one of my curl calls failed, it blamed a "full-width @"
   character. Running the same command from the right folder worked, so the real cause was the working
   directory. I learned to check AI explanations against an actual run.
+- **A test that passed by luck, hiding a real bug.** After I asked for an `/admin/resolve` endpoint, a full
+  test run failed once on `test_parallel_duplicates_create_one_lead` (8 identical webhooks at the same time).
+  Running it alone, it failed every time, even on the code from before the change, so it had been flaky from the
+  start. The cause was in the server, not the test: Python's `ThreadingHTTPServer` only queues 5 waiting
+  connections, so in a burst some webhooks were refused with "broken pipe" before the middleware even saw them.
+  Qiscus can send bursts like that. The fix was a larger listen backlog (128) for both services; the test then
+  passed 8 runs in a row. The lesson: a test that sometimes fails is a finding to investigate, not noise to re-run.
 
-**What I verified myself:** the 53 tests and the demo pass on my machine, every Appendix C phone case,
+**What I verified myself:** the 56 tests and the demo pass on my machine, every Appendix C phone case,
 and the 3.3 decisions (30-day returning-customer window, needs_review, 202 to Qiscus), which I can explain
 and would confirm with AutoSmart.
