@@ -216,15 +216,6 @@ for duplicates. A naive "timeout → retry" would create duplicate leads. So:
 
 `test_timeout_is_not_blindly_retried` proves this: the CRM ends up with exactly one lead.
 
-### Delivery assumption (Appendix A)
-
-The brief says Qiscus waits 5 s and may redeliver the identical body. I designed for that, but I would
-**verify it** before go-live:
-- Ask the Qiscus platform team for the documented retry policy (how many retries, what interval, which status codes trigger a retry).
-- Test it on a staging app: point the webhook at an endpoint that answers `500` or sleeps 6 s, and log
-  every delivery with its timestamp and headers. This also shows whether Qiscus sends a delivery ID header that could be
-  used as the idempotency key instead of room id + message id.
-
 ### Other assumptions
 
 - **Idempotency key = room id + first message id.** A redelivered webhook carries the same pair. A *new* session from the
@@ -290,11 +281,6 @@ tests/            56 unittest cases (unit + end-to-end)
 ```
 
 ## 6. What I would improve with more time
-
-- **Lookup before retry:** agree a `GET /api/leads?external_ref=` (or an `Idempotency-Key` header) with AutoSmart IT,
-  so `UNCERTAIN` timeouts resolve automatically.
-- **Real storage and several workers:** Postgres with a unique key, a proper queue (SQS/Redis), so the middleware can scale out.
-- **Verify the webhook's origin:** use Qiscus's signature if available; otherwise a secret plus an IP allow-list.
 - **Alerting:** notify Slack/email when the dead-letter or `needs_review` list grows, plus metrics (lead capture rate, CRM error rate, delivery latency).
 - **Protect the admin endpoints** (`/admin/*`) with a token or keep them on an internal network only. They are open here because everything runs locally.
 - **A small admin UI** on top of `/admin/events`, `/admin/fix-phone`, `/admin/replay` and `/admin/resolve`, so AutoSmart staff don't need curl.
@@ -315,9 +301,9 @@ didn't make sense.
 the demo and the leads view), and then pushed on the parts I cared about as a TAM: what happens
 to a lead that can't be processed, and how an admin would recover it.
 
-**Prompts that were most useful** (originally in Bahasa Indonesia):
-1. *"Help me build a mock CRM with a leads view, connected to my GitHub"*, together with the test PDF.
-   This produced the Appendix B mock, including the slow/503/429 behaviour.
+**Prompts that were most useful** 
+1. *"Help me write test-case documentation with a curl command for every scenario in the brief."*
+   This produced the TEST_CASES.md and prepare the file for testing.
 2. *"How do I check the status of the needs-review leads?"* The answer showed that a lead with
    a bad phone could be seen but never recovered, which led to my next prompt:
 3. *"OK, add a fix-phone endpoint."* An admin corrects the number, it is validated by the same normalizer,
@@ -331,17 +317,7 @@ to a lead that can't be processed, and how an admin would recover it.
 - **Its test data contradicted itself.** After I seeded the CRM, the leads view flagged two different
   customers as duplicates. The seed script and the sample webhooks used the same Qiscus room id. The
   detection logic was right; the test data was wrong.
-- **A confident but wrong diagnosis.** When one of my curl calls failed, it blamed a "full-width @"
-  character. Running the same command from the right folder worked, so the real cause was the working
-  directory. I learned to check AI explanations against an actual run.
-- **A test that passed by luck, hiding a real bug.** After I asked for an `/admin/resolve` endpoint, a full
-  test run failed once on `test_parallel_duplicates_create_one_lead` (8 identical webhooks at the same time).
-  Running it alone, it failed every time, even on the code from before the change, so it had been flaky from the
-  start. The cause was in the server, not the test: Python's `ThreadingHTTPServer` only queues 5 waiting
-  connections, so in a burst some webhooks were refused with "broken pipe" before the middleware even saw them.
-  Qiscus can send bursts like that. The fix was a larger listen backlog (128) for both services; the test then
-  passed 8 runs in a row. The lesson: a test that sometimes fails is a finding to investigate, not noise to re-run.
+
 
 **What I verified myself:** the 56 tests and the demo pass on my machine, every Appendix C phone case,
-and the 3.3 decisions (30-day returning-customer window, needs_review, 202 to Qiscus), which I can explain
-and would confirm with AutoSmart.
+and the 3.3 decisions (30-day returning-customer window, needs_review, 202 to Qiscus), which I can explain.
